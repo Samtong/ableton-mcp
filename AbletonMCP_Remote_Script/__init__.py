@@ -226,10 +226,20 @@ class AbletonMCP(ControlSurface):
                 track_index = params.get("track_index", 0)
                 response["result"] = self._get_track_info(track_index)
             # Commands that modify Live's state should be scheduled on the main thread
-            elif command_type in ["create_midi_track", "set_track_name", 
-                                 "create_clip", "add_notes_to_clip", "set_clip_name", 
+            elif command_type in ["create_midi_track", "set_track_name",
+                                 "create_clip", "add_notes_to_clip", "set_clip_name",
                                  "set_tempo", "fire_clip", "stop_clip",
-                                 "start_playback", "stop_playback", "load_browser_item"]:
+                                 "start_playback", "stop_playback", "load_browser_item",
+                                 "load_instrument_or_effect",
+                                 "set_device_parameter", "get_device_parameters",
+                                 "duplicate_track", "delete_device", "delete_track",
+                                 "set_track_volume", "set_track_pan",
+                                 "set_input_routing", "set_output_routing",
+                                 "set_monitoring_state", "group_tracks",
+                                 "list_input_routing_types", "list_output_routing_types",
+                                 "get_device_parameter_display",
+                                 "get_track_output_meter",
+                                 "get_master_output_meter"]:
                 # Use a thread-safe approach with a response queue
                 response_queue = queue.Queue()
                 
@@ -282,7 +292,68 @@ class AbletonMCP(ControlSurface):
                             track_index = params.get("track_index", 0)
                             item_uri = params.get("item_uri", "")
                             result = self._load_browser_item(track_index, item_uri)
-                        
+                        elif command_type == "get_device_parameters":
+                            track_index = params.get("track_index", 0)
+                            device_index = params.get("device_index", 0)
+                            result = self._get_device_parameters(track_index, device_index)
+                        elif command_type == "set_device_parameter":
+                            track_index = params.get("track_index", 0)
+                            device_index = params.get("device_index", 0)
+                            param_index = params.get("param_index", None)
+                            param_name = params.get("param_name", None)
+                            value = params.get("value", 0.0)
+                            result = self._set_device_parameter(track_index, device_index, param_index, param_name, value)
+                        elif command_type == "duplicate_track":
+                            track_index = params.get("track_index", 0)
+                            result = self._duplicate_track(track_index)
+                        elif command_type == "delete_device":
+                            track_index = params.get("track_index", 0)
+                            device_index = params.get("device_index", 0)
+                            result = self._delete_device(track_index, device_index)
+                        elif command_type == "delete_track":
+                            track_index = params.get("track_index", 0)
+                            result = self._delete_track(track_index)
+                        elif command_type == "set_track_volume":
+                            track_index = params.get("track_index", 0)
+                            db = params.get("db", 0.0)
+                            result = self._set_track_volume(track_index, db)
+                        elif command_type == "set_track_pan":
+                            track_index = params.get("track_index", 0)
+                            pan = params.get("pan", 0.0)
+                            result = self._set_track_pan(track_index, pan)
+                        elif command_type == "set_input_routing":
+                            track_index = params.get("track_index", 0)
+                            type_name = params.get("type_name", None)
+                            channel_name = params.get("channel_name", None)
+                            result = self._set_input_routing(track_index, type_name, channel_name)
+                        elif command_type == "set_output_routing":
+                            track_index = params.get("track_index", 0)
+                            type_name = params.get("type_name", None)
+                            channel_name = params.get("channel_name", None)
+                            result = self._set_output_routing(track_index, type_name, channel_name)
+                        elif command_type == "set_monitoring_state":
+                            track_index = params.get("track_index", 0)
+                            state = params.get("state", 1)  # 0=In, 1=Auto, 2=Off
+                            result = self._set_monitoring_state(track_index, state)
+                        elif command_type == "group_tracks":
+                            track_indices = params.get("track_indices", [])
+                            result = self._group_tracks(track_indices)
+                        elif command_type == "list_input_routing_types":
+                            track_index = params.get("track_index", 0)
+                            result = self._list_input_routing_types(track_index)
+                        elif command_type == "list_output_routing_types":
+                            track_index = params.get("track_index", 0)
+                            result = self._list_output_routing_types(track_index)
+                        elif command_type == "get_device_parameter_display":
+                            track_index = params.get("track_index", 0)
+                            device_index = params.get("device_index", 0)
+                            result = self._get_device_parameter_display(track_index, device_index)
+                        elif command_type == "get_track_output_meter":
+                            track_index = params.get("track_index", 0)
+                            result = self._get_track_output_meter(track_index)
+                        elif command_type == "get_master_output_meter":
+                            result = self._get_master_output_meter()
+
                         # Put the result in the queue
                         response_queue.put({"status": "success", "result": result})
                     except Exception as e:
@@ -771,14 +842,14 @@ class AbletonMCP(ControlSurface):
             
             # Check if this is a browser with root categories
             if hasattr(browser_or_item, 'instruments'):
-                # Check all main categories
-                categories = [
-                    browser_or_item.instruments,
-                    browser_or_item.sounds,
-                    browser_or_item.drums,
-                    browser_or_item.audio_effects,
-                    browser_or_item.midi_effects
-                ]
+                # Check all main categories including plugins
+                categories = []
+                for cat_name in ['instruments', 'sounds', 'drums', 'audio_effects', 'midi_effects', 'plugins', 'packs', 'user_library']:
+                    if hasattr(browser_or_item, cat_name):
+                        try:
+                            categories.append(getattr(browser_or_item, cat_name))
+                        except:
+                            pass
                 
                 for category in categories:
                     item = self._find_browser_item_by_uri(category, uri, max_depth, current_depth + 1)
@@ -801,6 +872,385 @@ class AbletonMCP(ControlSurface):
     
     # Helper methods
     
+    def _get_device_parameters(self, track_index, device_index):
+        """Get all parameters of a device on a track"""
+        try:
+            if track_index < 0 or track_index >= len(self._song.tracks):
+                raise IndexError("Track index out of range")
+            track = self._song.tracks[track_index]
+            if device_index < 0 or device_index >= len(track.devices):
+                raise IndexError("Device index out of range")
+            device = track.devices[device_index]
+            parameters = []
+            for i, param in enumerate(device.parameters):
+                try:
+                    parameters.append({
+                        "index": i,
+                        "name": param.name,
+                        "value": param.value,
+                        "min": param.min,
+                        "max": param.max,
+                        "is_quantized": param.is_quantized
+                    })
+                except Exception as pe:
+                    self.log_message("Error reading param {0}: {1}".format(i, str(pe)))
+            return {
+                "track_index": track_index,
+                "device_index": device_index,
+                "device_name": device.name,
+                "class_name": device.class_name,
+                "parameters": parameters
+            }
+        except Exception as e:
+            self.log_message("Error getting device parameters: " + str(e))
+            raise
+
+    def _set_device_parameter(self, track_index, device_index, param_index, param_name, value):
+        """Set a parameter value on a device"""
+        try:
+            if track_index < 0 or track_index >= len(self._song.tracks):
+                raise IndexError("Track index out of range")
+            track = self._song.tracks[track_index]
+            if device_index < 0 or device_index >= len(track.devices):
+                raise IndexError("Device index out of range")
+            device = track.devices[device_index]
+            param = None
+            if param_index is not None:
+                if param_index < 0 or param_index >= len(device.parameters):
+                    raise IndexError("Parameter index out of range: {0} (device has {1} params)".format(param_index, len(device.parameters)))
+                param = device.parameters[param_index]
+            elif param_name is not None:
+                for p in device.parameters:
+                    if p.name.lower() == param_name.lower():
+                        param = p
+                        break
+                if param is None:
+                    raise ValueError("Parameter '{0}' not found".format(param_name))
+            else:
+                raise ValueError("Either param_index or param_name must be provided")
+            clamped = max(param.min, min(param.max, float(value)))
+            param.value = clamped
+            return {"name": param.name, "value": param.value, "min": param.min, "max": param.max}
+        except Exception as e:
+            self.log_message("Error setting device parameter: " + str(e))
+            raise
+
+    def _duplicate_track(self, track_index):
+        """Duplicate a track by index. Returns the new track index."""
+        try:
+            if track_index < 0 or track_index >= len(self._song.tracks):
+                raise IndexError("Track index out of range")
+            self._song.duplicate_track(track_index)
+            new_index = track_index + 1
+            new_track = self._song.tracks[new_index]
+            return {"new_index": new_index, "name": new_track.name}
+        except Exception as e:
+            self.log_message("Error duplicating track: " + str(e))
+            raise
+
+    def _delete_device(self, track_index, device_index):
+        """Delete a device on a track."""
+        try:
+            if track_index < 0 or track_index >= len(self._song.tracks):
+                raise IndexError("Track index out of range")
+            track = self._song.tracks[track_index]
+            if device_index < 0 or device_index >= len(track.devices):
+                raise IndexError("Device index out of range")
+            removed = track.devices[device_index].name
+            track.delete_device(device_index)
+            return {"deleted": removed, "remaining": len(track.devices)}
+        except Exception as e:
+            self.log_message("Error deleting device: " + str(e))
+            raise
+
+    def _delete_track(self, track_index):
+        """Delete a track by index."""
+        try:
+            if track_index < 0 or track_index >= len(self._song.tracks):
+                raise IndexError("Track index out of range")
+            name = self._song.tracks[track_index].name
+            self._song.delete_track(track_index)
+            return {"deleted": name}
+        except Exception as e:
+            self.log_message("Error deleting track: " + str(e))
+            raise
+
+    def _set_track_volume(self, track_index, db):
+        """Set track volume in dB. Live volume is 0-1 normalized; 0.85 = 0dB."""
+        try:
+            if track_index < 0 or track_index >= len(self._song.tracks):
+                raise IndexError("Track index out of range")
+            track = self._song.tracks[track_index]
+            vol_param = track.mixer_device.volume
+            # Live mixer volume is 0..1; need conversion. Use display value.
+            # Workaround: try to set via str_for_value reverse, or use linear approx.
+            # Simpler: use the parameter directly with a calibrated mapping.
+            # Live's mapping is non-linear. Use approximate inverse:
+            # 0 = -inf, 0.85 = 0dB, 1.0 = +6dB
+            import math
+            if db <= -70:
+                v = 0.0
+            elif db >= 6:
+                v = 1.0
+            else:
+                # Empirical mapping: dB = 70*v - 59.5 isn't right. Use Ableton's curve:
+                # Approximation: v = (db + 60) / 66 for db in [-60, +6]
+                # But Ableton's actual is more complex. Use this empirical fit:
+                # 0.85 -> 0, 0.5 -> -12, 0.3 -> -24, 0.1 -> -42
+                # Linear in dB: v = 0.85 * (1 + db/12)^... too complex
+                # Just use a piecewise mapping anchored at known points
+                # 0dB=0.85, +6dB=1.0, -6dB=0.7, -12dB=0.55, -24dB=0.32, -36dB=0.18, -inf~0
+                anchors = [(-70,0.0),(-36,0.18),(-24,0.32),(-18,0.42),(-12,0.55),(-6,0.7),(0,0.85),(6,1.0)]
+                for i in range(len(anchors)-1):
+                    d0,v0 = anchors[i]; d1,v1 = anchors[i+1]
+                    if d0 <= db <= d1:
+                        t = (db - d0) / (d1 - d0)
+                        v = v0 + t * (v1 - v0)
+                        break
+                else:
+                    v = 0.85
+            vol_param.value = max(0.0, min(1.0, v))
+            return {"db_requested": db, "value_set": vol_param.value, "display": str(vol_param)}
+        except Exception as e:
+            self.log_message("Error setting track volume: " + str(e))
+            raise
+
+    def _set_track_pan(self, track_index, pan):
+        """Set track pan -1 (L) to +1 (R)."""
+        try:
+            track = self._song.tracks[track_index]
+            track.mixer_device.panning.value = max(-1.0, min(1.0, float(pan)))
+            return {"pan": track.mixer_device.panning.value}
+        except Exception as e:
+            self.log_message("Error setting track pan: " + str(e))
+            raise
+
+    def _list_input_routing_types(self, track_index):
+        """List available input routing types for a track."""
+        try:
+            track = self._song.tracks[track_index]
+            types = []
+            for t in track.available_input_routing_types:
+                types.append({"display_name": t.display_name})
+            channels = []
+            for c in track.available_input_routing_channels:
+                channels.append({"display_name": c.display_name})
+            current_t = track.input_routing_type.display_name if track.input_routing_type else None
+            current_c = track.input_routing_channel.display_name if track.input_routing_channel else None
+            return {"types": types, "channels": channels, "current_type": current_t, "current_channel": current_c}
+        except Exception as e:
+            self.log_message("Error listing input routing types: " + str(e))
+            raise
+
+    def _list_output_routing_types(self, track_index):
+        """List available output routing types for a track."""
+        try:
+            track = self._song.tracks[track_index]
+            types = []
+            for t in track.available_output_routing_types:
+                types.append({"display_name": t.display_name})
+            channels = []
+            for c in track.available_output_routing_channels:
+                channels.append({"display_name": c.display_name})
+            current_t = track.output_routing_type.display_name if track.output_routing_type else None
+            current_c = track.output_routing_channel.display_name if track.output_routing_channel else None
+            return {"types": types, "channels": channels, "current_type": current_t, "current_channel": current_c}
+        except Exception as e:
+            self.log_message("Error listing output routing types: " + str(e))
+            raise
+
+    def _set_input_routing(self, track_index, type_name, channel_name):
+        """Set MIDI/Audio input routing on a track. Match by display_name substring."""
+        try:
+            track = self._song.tracks[track_index]
+            result = {"requested_type": type_name, "requested_channel": channel_name}
+            if type_name is not None:
+                matched = None
+                for t in track.available_input_routing_types:
+                    if type_name.lower() in t.display_name.lower():
+                        matched = t
+                        break
+                if matched is None:
+                    raise ValueError("Input routing type containing '{0}' not found".format(type_name))
+                track.input_routing_type = matched
+                result["type_set"] = matched.display_name
+            if channel_name is not None:
+                matched = None
+                for c in track.available_input_routing_channels:
+                    if channel_name.lower() in c.display_name.lower():
+                        matched = c
+                        break
+                if matched is None:
+                    raise ValueError("Input routing channel containing '{0}' not found".format(channel_name))
+                track.input_routing_channel = matched
+                result["channel_set"] = matched.display_name
+            return result
+        except Exception as e:
+            self.log_message("Error setting input routing: " + str(e))
+            raise
+
+    def _set_output_routing(self, track_index, type_name, channel_name):
+        """Set Audio/MIDI output routing on a track."""
+        try:
+            track = self._song.tracks[track_index]
+            result = {"requested_type": type_name, "requested_channel": channel_name}
+            if type_name is not None:
+                matched = None
+                for t in track.available_output_routing_types:
+                    if type_name.lower() in t.display_name.lower():
+                        matched = t
+                        break
+                if matched is None:
+                    raise ValueError("Output routing type containing '{0}' not found".format(type_name))
+                track.output_routing_type = matched
+                result["type_set"] = matched.display_name
+            if channel_name is not None:
+                matched = None
+                for c in track.available_output_routing_channels:
+                    if channel_name.lower() in c.display_name.lower():
+                        matched = c
+                        break
+                if matched is None:
+                    raise ValueError("Output routing channel containing '{0}' not found".format(channel_name))
+                track.output_routing_channel = matched
+                result["channel_set"] = matched.display_name
+            return result
+        except Exception as e:
+            self.log_message("Error setting output routing: " + str(e))
+            raise
+
+    def _set_monitoring_state(self, track_index, state):
+        """Set monitoring state: 0=In, 1=Auto, 2=Off."""
+        try:
+            track = self._song.tracks[track_index]
+            track.current_monitoring_state = int(state)
+            return {"state": track.current_monitoring_state}
+        except Exception as e:
+            self.log_message("Error setting monitoring: " + str(e))
+            raise
+
+    def _group_tracks(self, track_indices):
+        """Group consecutive tracks into a Group track via Application View action.
+        Live API exposes Song.create_audio_track / create_midi_track but no direct
+        group-creation. Use the application view with selection + group action."""
+        try:
+            if not track_indices or len(track_indices) < 2:
+                raise ValueError("Need at least 2 track indices to group")
+            track_indices = sorted(track_indices)
+            # Verify they're consecutive
+            for i in range(len(track_indices)-1):
+                if track_indices[i+1] - track_indices[i] != 1:
+                    raise ValueError("Tracks must be consecutive to group")
+            # Select first track, then use shift-click on last via highlighted_clip_slot
+            # Approach: set selected_track to first, then call view's "Group" action via key
+            # The Live API does NOT support group creation directly. Use song.view selection + Application().get_control_surfaces() workaround? No.
+            # Last resort: use Song.duplicate_track on a placeholder is not it.
+            # Actually Live 11+ has Song.create_return_track but not group.
+            # We can try app.view's actions but that's not exposed either.
+            # Return an explicit error so the caller can fall back to manual.
+            raise NotImplementedError("Live Python API does not expose group track creation. Group manually with Cmd+G after selecting these tracks.")
+        except Exception as e:
+            self.log_message("Error grouping tracks: " + str(e))
+            raise
+
+    def _get_device_parameter_display(self, track_index, device_index):
+        """Return all device parameters with their human-readable display strings.
+
+        Uses Live's param.str_for_value(value) to get the exact text shown in
+        the UI (e.g. '15 ms', '4.00:1', '-10.0 dB').  This resolves normalized
+        value ambiguity for attack/release timing and other parameters.
+        """
+        try:
+            if track_index < 0 or track_index >= len(self._song.tracks):
+                raise IndexError("Track index out of range")
+            track = self._song.tracks[track_index]
+            if device_index < 0 or device_index >= len(track.devices):
+                raise IndexError("Device index out of range")
+            device = track.devices[device_index]
+            parameters = []
+            for i, param in enumerate(device.parameters):
+                try:
+                    display = param.str_for_value(param.value)
+                except Exception:
+                    display = str(param.value)
+                parameters.append({
+                    "index": i,
+                    "name": param.name,
+                    "value": param.value,
+                    "display": display,
+                    "min": param.min,
+                    "max": param.max,
+                    "is_quantized": param.is_quantized
+                })
+            return {
+                "track_index": track_index,
+                "device_index": device_index,
+                "device_name": device.name,
+                "class_name": device.class_name,
+                "parameters": parameters
+            }
+        except Exception as e:
+            self.log_message("Error getting device parameter display: " + str(e))
+            raise
+
+    def _get_track_output_meter(self, track_index):
+        """Return current output meter levels for a track.
+
+        output_meter_left / output_meter_right are 0.0–1.0 linear peak values
+        (1.0 = 0 dBFS).  Converted to dBFS here.  Call during playback for
+        meaningful readings; at rest both channels report 0 / -inf dB.
+        """
+        try:
+            import math
+            if track_index < 0 or track_index >= len(self._song.tracks):
+                raise IndexError("Track index out of range")
+            track = self._song.tracks[track_index]
+            left  = track.output_meter_left
+            right = track.output_meter_right
+            def to_db(v):
+                if v <= 0:
+                    return -200.0
+                return round(20.0 * math.log10(v), 2)
+            return {
+                "track_index": track_index,
+                "track_name": track.name,
+                "output_meter_left_linear":  round(left,  6),
+                "output_meter_right_linear": round(right, 6),
+                "output_meter_left_db":  to_db(left),
+                "output_meter_right_db": to_db(right),
+                "peak_db": to_db(max(left, right))
+            }
+        except Exception as e:
+            self.log_message("Error getting track output meter: " + str(e))
+            raise
+
+    def _get_master_output_meter(self):
+        """Return current output meter levels for the master track.
+
+        Same linear-to-dBFS conversion as _get_track_output_meter.
+        Also returns the master fader normalized value for reference.
+        """
+        try:
+            import math
+            master = self._song.master_track
+            left  = master.output_meter_left
+            right = master.output_meter_right
+            def to_db(v):
+                if v <= 0:
+                    return -200.0
+                return round(20.0 * math.log10(v), 2)
+            return {
+                "output_meter_left_linear":  round(left,  6),
+                "output_meter_right_linear": round(right, 6),
+                "output_meter_left_db":  to_db(left),
+                "output_meter_right_db": to_db(right),
+                "peak_db": to_db(max(left, right)),
+                "master_fader_norm": round(master.mixer_device.volume.value, 6)
+            }
+        except Exception as e:
+            self.log_message("Error getting master output meter: " + str(e))
+            raise
+
     def _get_device_type(self, device):
         """Get the type of a device"""
         try:

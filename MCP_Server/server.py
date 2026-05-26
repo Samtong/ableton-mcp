@@ -651,6 +651,71 @@ def load_drum_kit(ctx: Context, track_index: int, rack_uri: str, kit_path: str) 
         logger.error(f"Error loading drum kit: {str(e)}")
         return f"Error loading drum kit: {str(e)}"
 
+@mcp.tool()
+def get_device_parameter_display(ctx: Context, track_index: int, device_index: int) -> str:
+    """
+    Return all parameters for a device with their human-readable display strings.
+
+    Calls Live's param.str_for_value(value) so you see the exact text shown in
+    the UI — e.g. '15 ms', '4.00:1', '-10.0 dB' — instead of raw normalized
+    floats.  Use this to verify timing parameters (attack, release) and any
+    parameter where the normalized 0-1 range would otherwise be ambiguous.
+
+    Parameters:
+    - track_index:  Index of the track that holds the device
+    - device_index: Index of the device on that track
+    """
+    try:
+        ableton = get_ableton_connection()
+        result = ableton.send_command("get_device_parameter_display", {
+            "track_index": track_index,
+            "device_index": device_index
+        })
+        return json.dumps(result, indent=2)
+    except Exception as e:
+        logger.error(f"Error getting device parameter display: {str(e)}")
+        return f"Error getting device parameter display: {str(e)}"
+
+
+@mcp.tool()
+def get_track_output_meter(ctx: Context, track_index: int) -> str:
+    """
+    Return the current output peak meter levels for a track in linear (0-1) and
+    dBFS.  Call during playback; at rest the track reports silence (-200 dB).
+
+    Useful for gain-staging checks: if peak_db > -6 before any processing,
+    lower the clip gain or track fader into the -12 to -6 dB sweet spot.
+
+    Parameters:
+    - track_index: Index of the track to read
+    """
+    try:
+        ableton = get_ableton_connection()
+        result = ableton.send_command("get_track_output_meter", {
+            "track_index": track_index
+        })
+        return json.dumps(result, indent=2)
+    except Exception as e:
+        logger.error(f"Error getting track output meter: {str(e)}")
+        return f"Error getting track output meter: {str(e)}"
+
+
+@mcp.tool()
+def get_master_output_meter(ctx: Context) -> str:
+    """
+    Return the current output peak meter levels for the master track in linear
+    (0-1) and dBFS.  Call during playback to confirm the summed mix lands in
+    the target -6 to -3 dB range before any mastering.
+    """
+    try:
+        ableton = get_ableton_connection()
+        result = ableton.send_command("get_master_output_meter")
+        return json.dumps(result, indent=2)
+    except Exception as e:
+        logger.error(f"Error getting master output meter: {str(e)}")
+        return f"Error getting master output meter: {str(e)}"
+
+
 # Main execution
 def main():
     """Run the MCP server"""
