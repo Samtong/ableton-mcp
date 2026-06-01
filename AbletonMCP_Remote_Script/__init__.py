@@ -397,6 +397,28 @@ class AbletonMCP(ControlSurface):
             elif command_type == "get_browser_items_at_path":
                 path = params.get("path", "")
                 response["result"] = self.get_browser_items_at_path(path)
+            elif command_type == "get_scenes":
+                response["result"] = self._get_scenes()
+            elif command_type == "get_clip_notes":
+                track_index = params.get("track_index", 0)
+                clip_index = params.get("clip_index", 0)
+                response["result"] = self._get_clip_notes(track_index, clip_index)
+            elif command_type == "get_clip_full_info":
+                track_index = params.get("track_index", 0)
+                clip_index = params.get("clip_index", 0)
+                response["result"] = self._get_clip_full_info(track_index, clip_index)
+            elif command_type == "get_return_tracks":
+                response["result"] = self._get_return_tracks()
+            elif command_type == "get_master_info":
+                response["result"] = self._get_master_info()
+            elif command_type == "get_drum_pads":
+                track_index = params.get("track_index", 0)
+                device_index = params.get("device_index", 0)
+                response["result"] = self._get_drum_pads(track_index, device_index)
+            elif command_type == "get_device_full":
+                track_index = params.get("track_index", 0)
+                device_index = params.get("device_index", 0)
+                response["result"] = self._get_device_full(track_index, device_index)
             else:
                 response["status"] = "error"
                 response["message"] = "Unknown command: " + command_type
@@ -467,16 +489,23 @@ class AbletonMCP(ControlSurface):
                     "type": self._get_device_type(device)
                 })
             
+            def _safe(getter, default=None):
+                try:
+                    return getter()
+                except Exception:
+                    return default
+
             result = {
                 "index": track_index,
                 "name": track.name,
-                "is_audio_track": track.has_audio_input,
-                "is_midi_track": track.has_midi_input,
-                "mute": track.mute,
-                "solo": track.solo,
-                "arm": track.arm,
-                "volume": track.mixer_device.volume.value,
-                "panning": track.mixer_device.panning.value,
+                "is_audio_track": _safe(lambda: track.has_audio_input, False),
+                "is_midi_track": _safe(lambda: track.has_midi_input, False),
+                "is_group_track": _safe(lambda: track.is_foldable, False),
+                "mute": _safe(lambda: track.mute),
+                "solo": _safe(lambda: track.solo),
+                "arm": _safe(lambda: track.arm),
+                "volume": _safe(lambda: track.mixer_device.volume.value),
+                "panning": _safe(lambda: track.mixer_device.panning.value),
                 "clip_slots": clip_slots,
                 "devices": devices
             }
@@ -1249,6 +1278,263 @@ class AbletonMCP(ControlSurface):
             }
         except Exception as e:
             self.log_message("Error getting master output meter: " + str(e))
+            raise
+
+    def _get_scenes(self):
+        """Return all scenes with name, color, tempo, time signature and trigger state."""
+        try:
+            scenes = []
+            for i, scene in enumerate(self._song.scenes):
+                def _s(getter, default=None):
+                    try:
+                        return getter()
+                    except Exception:
+                        return default
+                scenes.append({
+                    "index": i,
+                    "name": _s(lambda: scene.name, ""),
+                    "color": _s(lambda: scene.color),
+                    "is_triggered": _s(lambda: scene.is_triggered, False),
+                    "tempo": _s(lambda: scene.tempo, -1),
+                    "time_signature_numerator": _s(
+                        lambda: scene.time_signature_numerator, -1),
+                    "time_signature_denominator": _s(
+                        lambda: scene.time_signature_denominator, -1),
+                    "clip_count": _s(
+                        lambda: sum(1 for s in scene.clip_slots if s.has_clip), 0),
+                })
+            return {"count": len(scenes), "scenes": scenes}
+        except Exception as e:
+            self.log_message("Error getting scenes: " + str(e))
+            raise
+
+    def _get_clip_notes(self, track_index, clip_index):
+        """Return all MIDI notes of a clip as a list of dicts.
+
+        Each note: pitch, start_time (beats), duration (beats), velocity, mute.
+        """
+        try:
+            if track_index < 0 or track_index >= len(self._song.tracks):
+                raise IndexError("Track index out of range")
+            track = self._song.tracks[track_index]
+            if clip_index < 0 or clip_index >= len(track.clip_slots):
+                raise IndexError("Clip index out of range")
+            slot = track.clip_slots[clip_index]
+            if not slot.has_clip:
+                return {"track_index": track_index, "clip_index": clip_index,
+                        "has_clip": False, "notes": []}
+            clip = slot.clip
+            if not clip.is_midi_clip:
+                return {"track_index": track_index, "clip_index": clip_index,
+                        "has_clip": True, "is_midi_clip": False, "notes": []}
+
+            length = clip.length
+            notes_out = []
+            # Live 11+ API: get_notes_extended(from_pitch, pitch_span, from_time, time_span)
+            try:
+                note_vec = clip.get_notes_extended(0, 128, 0.0, length)
+                for n in note_vec:
+                    notes_out.append({
+                        "pitch": int(n.pitch),
+                        "start_time": float(n.start_time),
+                        "duration": float(n.duration),
+                        "velocity": float(n.velocity),
+                        "mute": bool(n.mute),
+                    })
+            except Exception:
+                # Fallback to legacy API: get_notes(from_time, from_pitch, time_span, pitch_span)
+                raw = clip.get_notes(0.0, 0, length, 128)
+                for n in raw:
+                    # legacy tuple: (pitch, start_time, duration, velocity, mute)
+                    notes_out.append({
+                        "pitch": int(n[0]),
+                        "start_time": float(n[1]),
+                        "duration": float(n[2]),
+                        "velocity": float(n[3]),
+                        "mute": bool(n[4]),
+                    })
+
+            return {
+                "track_index": track_index,
+                "clip_index": clip_index,
+                "has_clip": True,
+                "is_midi_clip": True,
+                "name": clip.name,
+                "length": length,
+                "note_count": len(notes_out),
+                "notes": notes_out,
+            }
+        except Exception as e:
+            self.log_message("Error getting clip notes: " + str(e))
+            raise
+
+    def _clip_meta(self, clip):
+        """Extended clip metadata, MIDI- and audio-aware."""
+        def _s(g, d=None):
+            try: return g()
+            except Exception: return d
+        out = {
+            "name": _s(lambda: clip.name, ""),
+            "length": _s(lambda: clip.length),
+            "is_midi_clip": _s(lambda: clip.is_midi_clip, False),
+            "is_audio_clip": _s(lambda: clip.is_audio_clip, False),
+            "is_playing": _s(lambda: clip.is_playing, False),
+            "is_recording": _s(lambda: clip.is_recording, False),
+            "is_triggered": _s(lambda: clip.is_triggered, False),
+            "muted": _s(lambda: clip.muted, False),
+            "color": _s(lambda: clip.color),
+            "color_index": _s(lambda: clip.color_index),
+            "looping": _s(lambda: clip.looping, False),
+            "loop_start": _s(lambda: clip.loop_start),
+            "loop_end": _s(lambda: clip.loop_end),
+            "start_marker": _s(lambda: clip.start_marker),
+            "end_marker": _s(lambda: clip.end_marker),
+            "signature_numerator": _s(lambda: clip.signature_numerator),
+            "signature_denominator": _s(lambda: clip.signature_denominator),
+            "gain": _s(lambda: clip.gain),
+            "pitch_coarse": _s(lambda: clip.pitch_coarse),
+            "pitch_fine": _s(lambda: clip.pitch_fine),
+        }
+        if out["is_audio_clip"]:
+            out["warping"] = _s(lambda: clip.warping, False)
+            out["warp_mode"] = _s(lambda: int(clip.warp_mode))
+            out["file_path"] = _s(lambda: clip.file_path, "")
+            out["sample_length"] = _s(lambda: clip.sample_length)
+        return out
+
+    def _get_clip_full_info(self, track_index, clip_index):
+        try:
+            track = self._song.tracks[track_index]
+            slot = track.clip_slots[clip_index]
+            if not slot.has_clip:
+                return {"has_clip": False}
+            return self._clip_meta(slot.clip)
+        except Exception as e:
+            self.log_message("Error get_clip_full_info: " + str(e))
+            raise
+
+    def _track_brief(self, track, index, kind):
+        def _s(g, d=None):
+            try: return g()
+            except Exception: return d
+        return {
+            "index": index,
+            "kind": kind,
+            "name": _s(lambda: track.name, ""),
+            "mute": _s(lambda: track.mute),
+            "solo": _s(lambda: track.solo),
+            "volume": _s(lambda: track.mixer_device.volume.value),
+            "panning": _s(lambda: track.mixer_device.panning.value),
+            "color": _s(lambda: track.color),
+            "color_index": _s(lambda: track.color_index),
+            "devices": [
+                {"index": di, "name": d.name, "class_name": d.class_name,
+                 "type": self._get_device_type(d)}
+                for di, d in enumerate(track.devices)
+            ],
+        }
+
+    def _get_return_tracks(self):
+        try:
+            outs = []
+            for i, t in enumerate(self._song.return_tracks):
+                outs.append(self._track_brief(t, i, "return"))
+            return {"count": len(outs), "tracks": outs}
+        except Exception as e:
+            self.log_message("Error get_return_tracks: " + str(e))
+            raise
+
+    def _get_master_info(self):
+        try:
+            m = self._song.master_track
+            def _s(g, d=None):
+                try: return g()
+                except Exception: return d
+            return {
+                "name": "Master",
+                "volume": _s(lambda: m.mixer_device.volume.value),
+                "panning": _s(lambda: m.mixer_device.panning.value),
+                "cue_volume": _s(lambda: m.mixer_device.cue_volume.value),
+                "crossfader": _s(lambda: m.mixer_device.crossfader.value),
+                "color": _s(lambda: m.color),
+                "devices": [
+                    {"index": di, "name": d.name, "class_name": d.class_name,
+                     "type": self._get_device_type(d)}
+                    for di, d in enumerate(m.devices)
+                ],
+            }
+        except Exception as e:
+            self.log_message("Error get_master_info: " + str(e))
+            raise
+
+    def _get_drum_pads(self, track_index, device_index):
+        """Pads of a Drum Rack: pad note number, name, chain, mute/solo."""
+        try:
+            track = self._song.tracks[track_index]
+            device = track.devices[device_index]
+            if not getattr(device, "can_have_drum_pads", False):
+                return {"is_drum_rack": False}
+            pads = []
+            for p in device.drum_pads:
+                if p.name == "" and len(p.chains) == 0:
+                    continue
+                pads.append({
+                    "note": int(p.note),
+                    "name": p.name,
+                    "mute": bool(p.mute),
+                    "solo": bool(p.solo),
+                    "chains": [
+                        {"name": c.name,
+                         "devices": [d.name for d in c.devices]}
+                        for c in p.chains
+                    ],
+                })
+            return {"is_drum_rack": True, "pad_count": len(pads), "pads": pads}
+        except Exception as e:
+            self.log_message("Error get_drum_pads: " + str(e))
+            raise
+
+    def _get_device_full(self, track_index, device_index):
+        """Device + all parameters with raw value, min/max and display string."""
+        try:
+            if track_index == -1:
+                device = self._song.master_track.devices[device_index]
+                track_name = "Master"
+            elif track_index < -1:
+                device = self._song.return_tracks[-track_index - 2].devices[device_index]
+                track_name = "Return " + str(-track_index - 2)
+            else:
+                track = self._song.tracks[track_index]
+                device = track.devices[device_index]
+                track_name = track.name
+
+            params = []
+            for pi, p in enumerate(device.parameters):
+                try:
+                    display = p.str_for_value(p.value)
+                except Exception:
+                    display = ""
+                params.append({
+                    "index": pi,
+                    "name": p.name,
+                    "value": p.value,
+                    "min": p.min,
+                    "max": p.max,
+                    "display": display,
+                    "is_quantized": bool(p.is_quantized),
+                    "is_enabled": bool(p.is_enabled),
+                })
+            return {
+                "track_name": track_name,
+                "device_index": device_index,
+                "device_name": device.name,
+                "class_name": device.class_name,
+                "type": self._get_device_type(device),
+                "parameter_count": len(params),
+                "parameters": params,
+            }
+        except Exception as e:
+            self.log_message("Error get_device_full: " + str(e))
             raise
 
     def _get_device_type(self, device):
